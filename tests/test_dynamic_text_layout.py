@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from io import BytesIO
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -72,17 +74,45 @@ def test_grouped_landscape_keeps_headings_and_signatories_on_each_page() -> None
     report = load(laboratory_template(grouped=True))
     data = laboratory_data(18)
     pages = pdf_pages(report, data)
-    assert len(pages) >= 3
+    assert len(pages) == 9
     extracted = [page.extract_text() for page in pages]
-    assert [sum(f"LAB-{i:02d}" in text for text in extracted) for i in range(1, 19)] == [1] * 18
-    assert "Hematology total: 9" in "".join(extracted)
-    assert "Chemistry total: 9" in "".join(extracted)
+    full_text = " ".join(extracted)
+    assert re.findall(r"\bLAB-\d+\b", full_text) == [f"LAB-{i:02d}" for i in range(1, 19)]
+    assert "Hematology total: 9" in full_text
+    assert "Chemistry total: 9" in full_text
+    expected_headings = ["Test", "Result", "Remarks"]
+    column_x = [27.0, 126.0, 322.5]
+    heading_y = 235.6875
     for index, (page, text) in enumerate(zip(pages, extracted, strict=True), 1):
         assert tuple(page.mediabox)[2:] == (540, 337.5)
-        assert LAB_NAME in " ".join(text.split())
-        assert f"Page {index} of {len(pages)}" in text
-        assert "Reviewed by: Synthetic laboratory reviewer" in text
-        assert "\nResult\nRemarks\n" in text
+        normalized = " ".join(text.split())
+        assert LAB_NAME in normalized
+        assert "LABORATORY RESULTS / TRAINING SAMPLE Test Result Remarks" in normalized
+        assert f"Page {index} of 9" in normalized
+        assert "Reviewed by: Synthetic laboratory reviewer" in normalized
+
+        # Read the PDF text origins before the extractor groups adjacent strings.
+        positions = [
+            (str(operands[0]), float(matrix[4]), float(matrix[5]))
+            for (matrix, previous), (operands, operator)
+            in pairwise(page.get_contents().operations)
+            if previous == b"Tm" and operator == b"Tj"
+        ]
+        headings = [(label, x, y) for label, x, y in positions if label in expected_headings]
+        assert [label for label, _, _ in headings] == expected_headings
+        assert [x for _, x, _ in headings] == pytest.approx(column_x, abs=0.02)
+        assert [y for _, _, y in headings] == pytest.approx([heading_y] * 3, abs=0.02)
+
+        # The result and remarks fields use a 2 CSS px inset, or 1.5 PDF pt.
+        for pattern, left in (
+            (r"LAB-\d+$", column_x[0]),
+            (r"(?:0$|R\d{2} START\.)", column_x[1] + 1.5),
+            (r"M\d{2} line one", column_x[2] + 1.5),
+        ):
+            origins = [(x, y) for label, x, y in positions if re.match(pattern, label)]
+            assert origins
+            assert [x for x, _ in origins] == pytest.approx([left] * len(origins), abs=0.02)
+            assert all(y < heading_y for _, y in origins)
 
     context = create_render_context(report, data)
     plans = build_render_pages(context)

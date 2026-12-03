@@ -67,4 +67,7 @@ continues to enforce its existing streaming and output limits.
 
 The feature uses the existing ReportLab runtime and requires no network calls or additional runtime packages. On Windows, a frozen application should include ReportLab resources, any host-registered fonts, and the Designer's packaged static directory. The wheel format stays platform-independent. The three reporting distributions
 declare Core Metadata 2.4 for compatibility with the release validator. The core `test` and `dev` extras
-include pypdf for text-extraction assertions. Previously archived PDFs remain under the host application's storage and serving policy. Layout is applied when a new report is rendered.
+include pypdf for text-extraction assertions. The full and targeted suites were
+qualified with pypdf 5.9.0, 6.21.4, and 7.2.0. The extras cap pypdf at 7.2.0.
+Previously archived PDFs remain under the host application's storage and serving
+policy. Layout is applied when a new report is rendered.
