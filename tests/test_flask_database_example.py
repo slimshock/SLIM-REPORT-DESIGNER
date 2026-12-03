@@ -514,7 +514,8 @@ def test_designer_integration_remains_available() -> None:
     response = example.app.test_client().get("/report-designer/designer")
 
     assert response.status_code == 200
-    assert "SLIM_REPORT_API_BASE" in response.get_data(as_text=True)
+    html = response.get_data(as_text=True)
+    assert '<meta name="slim-report-api-base" content="/report-designer/api">' in html
 
 
 def test_demo_uses_normal_installed_package_resolution() -> None:

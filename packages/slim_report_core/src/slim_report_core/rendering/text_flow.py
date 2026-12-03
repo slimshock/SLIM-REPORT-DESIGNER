@@ -52,6 +52,7 @@ def measure_scope(
         raise text_error("band", "too many objects in one layout scope")
 
     unit = context.page.unit
+    edge_tolerance = convert_unit(FIT_TOLERANCE, "pt", unit)
     moved: list[tuple[RenderObject, RenderObject]] = []
     placed: dict[int, RenderObject] = {}
     for index, obj in sorted(enumerate(objects), key=lambda item: item[1].y):
@@ -75,7 +76,7 @@ def measure_scope(
                 continue
             original_bottom = original.y + original.height
             expanded_bottom = expanded.y + expanded.height
-            if original_bottom <= obj.y:
+            if original_bottom <= obj.y + edge_tolerance:
                 y = max(y, obj.y + expanded_bottom - original_bottom)
         rendered = replace(obj, y=y, height=height) if (y, height) != (obj.y, obj.height) else obj
         placed[index] = rendered

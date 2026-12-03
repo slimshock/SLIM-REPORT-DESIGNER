@@ -413,7 +413,9 @@ def convert_unit(value: float, source_unit: str, target_unit: str) -> float:
         return value * _unit_factor(source, UNIT_TO_PX)
     if target == "pt":
         return value * _unit_factor(source, UNIT_TO_PT)
-    raise ReportValidationError(f"Unsupported target unit: {target_unit}.")
+    if target not in UNIT_TO_PT:
+        raise ReportValidationError(f"Unsupported target unit: {target_unit}.")
+    return value * (_unit_factor(source, UNIT_TO_PT) / UNIT_TO_PT[target])
 
 
 def object_px(obj: RenderObject, unit: str) -> tuple[float, float, float, float]:

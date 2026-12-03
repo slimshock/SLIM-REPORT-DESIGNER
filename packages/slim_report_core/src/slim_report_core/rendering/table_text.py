@@ -29,6 +29,7 @@ class TableTextRow:
 @dataclass(frozen=True)
 class TableTextPage:
     rows: list[TableTextRow]
+    box_height_pt: float
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,11 @@ class TableText:
     header_height: float
     row_height: float
     widths: list[float]
-    capacity: float
+    box_height_pt: float
+
+    @property
+    def capacity(self) -> float:
+        return self.box_height_pt - self.header_height
 
     def measure_rows(
         self, obj: RenderObject, context: RenderContext, budget: TextBudget
@@ -101,7 +106,7 @@ def prepare_table_text(
         raise text_error(obj.id, "native table heading or empty row exceeds the page body")
     return TableText(
         spec, rows, header_height, row_height, table_column_widths(columns, width),
-        available - header_height,
+        available,
     )
 
 
@@ -124,7 +129,7 @@ def standalone_table_text(obj: RenderObject, context: RenderContext) -> TableTex
     rows = list(table.measure_rows(obj, context, TextBudget()))
     if sum(row.height for row in rows) > table.capacity + FIT_TOLERANCE:
         raise text_error(obj.id, "native table rows exceed the available page body")
-    return TableTextPage(rows)
+    return TableTextPage(rows, table.box_height_pt)
 
 
 def table_length_pt(value: Any, context: RenderContext) -> float:

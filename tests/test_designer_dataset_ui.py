@@ -12,8 +12,8 @@ def test_dataset_manager_entry_point_and_accessible_modal_are_present() -> None:
     toolbar = (UI_ROOT / "js/toolbar.js").read_text(encoding="utf-8")
     designer = (UI_ROOT / "js/designer.js").read_text(encoding="utf-8")
 
-    assert '<span class="brand-mark">SR</span>' in html
-    assert "<span>Report Designer</span>" in html
+    assert '<span class="brand-mark" id="designer-brand-mark">SR</span>' in html
+    assert '<span id="designer-brand-name">Report Designer</span>' in html
     assert 'id="dataset-modal"' in html
     assert 'aria-modal="true"' in html
     assert 'aria-labelledby="dataset-title"' in html

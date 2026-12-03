@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -30,5 +30,9 @@ mysql = ["PyMySQL>=1.1,<2"]
 sqlalchemy = ["SQLAlchemy>=1.4"]
 database = ["PyMySQL>=1.1,<2", "SQLAlchemy>=1.4"]
 
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+
 [tool.hatch.build.targets.wheel]
+core-metadata-version = "2.4"
 packages = ["src/slim_report_flask"]

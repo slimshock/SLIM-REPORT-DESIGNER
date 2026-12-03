@@ -12,10 +12,10 @@ def test_designer_header_rename_is_ui_only_and_data_source_manager_is_present() 
     toolbar = (UI_ROOT / "js/toolbar.js").read_text(encoding="utf-8")
     designer = (UI_ROOT / "js/designer.js").read_text(encoding="utf-8")
 
-    assert '<span class="brand-mark">SR</span>' in html
-    assert "<span>Report Designer</span>" in html
-    assert "<span>Slim Report Designer</span>" not in html
-    assert "<title>Slim Report Designer</title>" in html
+    assert '<span class="brand-mark" id="designer-brand-mark">SR</span>' in html
+    assert '<span id="designer-brand-name">Report Designer</span>' in html
+    assert '<span id="designer-brand-name">Slim Report Designer</span>' not in html
+    assert '<title id="designer-page-title">Slim Report Designer</title>' in html
     assert 'id="data-source-modal"' in html
     assert 'type="password"' in html
     assert "Data Sources" in toolbar

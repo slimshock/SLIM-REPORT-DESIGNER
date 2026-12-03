@@ -322,15 +322,27 @@ if (
 }
 
 global.window = {
-  SLIM_REPORT_API_BASE: '/report-designer/api',
-  SLIM_REPORT_TEMPLATE_ID: 'repeating_lab_result',
-  location: { search: '?template=repeating_lab_result' },
+  location: { search: '' },
   open: () => {}
+};
+const meta = new Map([
+  ['meta[name="slim-report-api-base"]', '/report-designer/api'],
+  ['meta[name="slim-report-template-id"]', 'repeating_lab_result'],
+  ['meta[name="slim-report-can-save"]', 'true'],
+  ['meta[name="slim-report-csrf-header"]', 'X-CSRFToken'],
+  ['meta[name="slim-report-csrf-token"]', 'fixture-csrf']
+]);
+global.document = {
+  querySelector: (selector) => meta.has(selector) ? { content: meta.get(selector) } : null
 };
 global.URL = { createObjectURL: () => 'blob:preview', revokeObjectURL: () => {} };
 
 let savedBody = null;
-global.fetch = async (_url, options) => {
+global.fetch = async (url, options) => {
+  if (url !== '/report-designer/api/templates/repeating_lab_result'
+      || options.method !== 'POST' || options.headers['X-CSRFToken'] !== 'fixture-csrf') {
+    throw new Error('saveTemplate did not use the host runtime configuration');
+  }
   savedBody = JSON.parse(options.body);
   return { ok: true, json: async () => ({ ok: true }) };
 };
@@ -343,7 +355,10 @@ if (!savedBody.data.sample.results) {
 }
 
 let previewBody = null;
-global.fetch = async (_url, options) => {
+global.fetch = async (url, options) => {
+  if (url !== '/report-designer/api/preview' || options.method !== 'POST') {
+    throw new Error('previewTemplate did not use the configured endpoint');
+  }
   previewBody = JSON.parse(options.body);
   return { ok: true, text: async () => '<!doctype html>' };
 };
@@ -424,27 +439,35 @@ import { exportPdf } from '__API_MODULE_PATH__';
 
 let downloaded = '';
 global.window = {
-  SLIM_REPORT_API_BASE: '/report-designer/api',
-  SLIM_REPORT_TEMPLATE_ID: 'lab',
-  location: { search: '?template=lab' }
+  location: { search: '' }
 };
 global.URL = { createObjectURL: () => 'blob:pdf', revokeObjectURL: () => {} };
+const meta = new Map([
+  ['meta[name="slim-report-api-base"]', '/report-designer/api'],
+  ['meta[name="slim-report-template-id"]', 'lab']
+]);
 global.document = {
+  querySelector: (selector) => meta.has(selector) ? { content: meta.get(selector) } : null,
   createElement: () => ({
     href: '',
     download: '',
     click() { downloaded = this.download; }
   })
 };
-global.fetch = async () => ({
-  ok: true,
-  headers: {
-    get: (name) => name === 'content-disposition'
-      ? 'attachment; filename="CBC: Result.pdf"'
-      : ''
-  },
-  blob: async () => new Blob(['pdf'], { type: 'application/pdf' })
-});
+global.fetch = async (url, options) => {
+  if (url !== '/report-designer/api/export/pdf' || options.method !== 'POST') {
+    throw new Error('exportPdf did not use the configured endpoint');
+  }
+  return {
+    ok: true,
+    headers: {
+      get: (name) => name === 'content-disposition'
+        ? 'attachment; filename="CBC: Result.pdf"'
+        : ''
+    },
+    blob: async () => new Blob(['pdf'], { type: 'application/pdf' })
+  };
+};
 
 await exportPdf({
   version: '0.1',

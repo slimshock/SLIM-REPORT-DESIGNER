@@ -548,7 +548,9 @@ def table_render_pages(
             objects.extend((obj, context) for obj in non_table_detail)
             page_table = table_page_object(context, table, index, page_start,
                                            rows[page_start:page_start + len(page_rows)])
-            page_table = replace(page_table, table_text=TableTextPage(page_rows))
+            page_table = replace(
+                page_table, table_text=TableTextPage(page_rows, measured.box_height_pt)
+            )
             objects.append((page_table, context))
             measured_pages.append(
                 RenderPagePlan(index, bands_for_page(context, index, settings), objects)

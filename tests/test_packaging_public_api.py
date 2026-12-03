@@ -253,7 +253,9 @@ def test_designer_ui_package_data_is_available_through_resources() -> None:
     assert static_file("index.html").is_file()
     assert static_file("css/designer.css").is_file()
     assert static_file("js/designer.js").is_file()
-    assert "SLIM_REPORT_API_BASE" in static_file("js/api.js").read_text(encoding="utf-8")
+    runtime_config = static_file("js/runtime_config.js")
+    assert runtime_config.is_file()
+    assert 'metaContent("slim-report-api-base")' in runtime_config.read_text(encoding="utf-8")
 
 
 def test_flask_designer_serves_packaged_static_assets(tmp_path: Path) -> None:
@@ -268,7 +270,8 @@ def test_flask_designer_serves_packaged_static_assets(tmp_path: Path) -> None:
     css_response = client.get("/report-designer/designer-ui/css/designer.css")
 
     assert designer_response.status_code == 200
-    assert "SLIM_REPORT_API_BASE" in designer_response.get_data(as_text=True)
+    html = designer_response.get_data(as_text=True)
+    assert '<meta name="slim-report-api-base" content="/report-designer/api">' in html
     assert js_response.status_code == 200
     assert js_response.mimetype == "application/javascript"
     assert css_response.status_code == 200

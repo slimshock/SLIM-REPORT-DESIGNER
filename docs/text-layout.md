@@ -42,13 +42,14 @@ Templates without the four object properties retain their existing HTML and PDF 
 
 ## Fixed bands and repeating rows
 
-Object coordinates stay page-absolute in the template. The renderer keeps each growing object's x position and width. Within the same band or row, a following object moves down if its original top was at or below the growing object's original bottom and their horizontal spans intersect. The move preserves the original gap. Side-by-side columns keep their original vertical alignment, and originally overlapping elements retain their template stacking. A growing fixed band object must still fit within its configured band. Increase the band height in the Designer when a fixed header or footer needs more room.
+Object coordinates stay page-absolute in the template's page unit. The renderer keeps each growing object's x position and width. Within the same band or row, a following object moves down if its original top was at or below the growing object's original bottom and their horizontal spans intersect. The move preserves the original gap. Side-by-side columns keep their original vertical alignment, and originally overlapping elements retain their template stacking. A growing fixed band object must still fit within its configured band. Increase the band height in the Designer when a fixed header or footer needs more room.
 
 A measured repeating Detail row reserves at least the configured `row_height`. It also reserves enough space for its tallest content, including followers and the template's trailing row gap. With pagination enabled, whole rows move to the next page. The planner honors the top and bottom margins when `respect_margins` is enabled, reserves the page header and footer regions, and repeats those bands according to the page settings. A group heading stays with its first row on each page. A group footer stays with its last row when the block fits together on a fresh page. A group footer that needs its own page uses the normal page header and footer settings.
 
 ## Native tables
 
-A native table column's existing `wrap: true` setting enables measured cell wrapping in both renderers. The tallest wrapped cell determines each row's required height, with the style's row height as a minimum. An array-bound Detail table paginates its measured rows and repeats visible column headers. For a fixed-height table, its configured height also limits capacity on each page. Tables with no wrapping retain their existing fixed-row rendering. Table column headings, section labels and cells with wrapping disabled use their existing layout. Array-bound tables and repeating Detail rows have separate pagination paths.
+A native table column's existing `wrap: true` setting enables measured cell wrapping in both renderers. The tallest wrapped cell determines each row's required height, with the style's row height as a minimum. An array-bound Detail table paginates its measured rows and repeats visible column headers. For a fixed-height table, its configured height also limits capacity on each page.
+If the printable body is shorter, the table's background and border end at that boundary. Tables with no wrapping retain their existing fixed-row rendering. Table column headings, section labels and cells with wrapping disabled use their existing layout. Array-bound tables and repeating Detail rows have separate pagination paths.
 
 ## Limits and preview
 
@@ -64,5 +65,6 @@ Designer Preview requires a backend when measured layout is configured. Live
 dataset preview measures its Detail rows with the same text layout rules and
 continues to enforce its existing streaming and output limits.
 
-The feature uses the existing ReportLab runtime and requires no network calls or additional runtime packages. On Windows, a frozen application should include ReportLab resources, any host-registered fonts, and the Designer's packaged static directory. The wheel format stays platform-independent. The core `test` and `dev` extras
+The feature uses the existing ReportLab runtime and requires no network calls or additional runtime packages. On Windows, a frozen application should include ReportLab resources, any host-registered fonts, and the Designer's packaged static directory. The wheel format stays platform-independent. The three reporting distributions
+declare Core Metadata 2.4 for compatibility with the release validator. The core `test` and `dev` extras
 include pypdf for text-extraction assertions. Previously archived PDFs remain under the host application's storage and serving policy. Layout is applied when a new report is rendered.

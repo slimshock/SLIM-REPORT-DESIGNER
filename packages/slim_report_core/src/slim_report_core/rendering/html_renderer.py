@@ -499,6 +499,8 @@ def _render_table(obj: RenderObject, context: RenderContext) -> str:
     )
     content_height = header_height + body_height + empty_row_count * row_height
     render_height = content_height if auto_height else object_height
+    if measured is not None and not auto_height:
+        render_height = convert_unit(measured.box_height_pt, "pt", "px")
     border_width = float(spec["border"].get("width", 1) or 0)
     border_width = border_width if spec["border"].get("show", True) else 0
     border_color = escape(str(spec["border"].get("color", "#d1d5db")), quote=True)

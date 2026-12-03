@@ -469,6 +469,8 @@ def _render_table(canvas: Any, obj: RenderObject, context: RenderContext) -> Non
     )
     content_height = header_height + body_height + (row_height if has_empty_message else 0)
     render_height = content_height if auto_height else object_height
+    if measured is not None and not auto_height:
+        render_height = measured.box_height_pt
     table_top = y
     table_bottom = y + render_height
     cursor_y = table_top

@@ -193,8 +193,7 @@ def test_text_layout_json_round_trip_and_field_clip_is_rejected() -> None:
         render_html(load(payload), laboratory_data(1))
 
 
-@pytest.mark.parametrize("auto_height", [True, False])
-def test_native_table_wraps_without_losing_rows_and_repeats_columns(auto_height: bool) -> None:
+def native_table_report(*, auto_height: bool, table_height: int = 165) -> Report:
     payload = laboratory_template(grouped=True)
     payload["bands"] = [band for band in payload["bands"] if band["type"].startswith("page_")
                         or band["id"] == "detail"]
@@ -203,7 +202,7 @@ def test_native_table_wraps_without_losing_rows_and_repeats_columns(auto_height:
     payload["objects"] = [obj for obj in payload["objects"] if obj["band"].startswith("page_")]
     payload["objects"].append({
         "id": "results_table", "type": "table", "band": "detail",
-        "x": 36, "y": 150, "width": 640, "height": 165,
+        "x": 36, "y": 150, "width": 640, "height": table_height,
         "properties": {
             "data_path": "results", "autoHeight": auto_height,
             "columns": [
@@ -215,14 +214,19 @@ def test_native_table_wraps_without_losing_rows_and_repeats_columns(auto_height:
             ],
         },
     })
+    return load(payload)
+
+
+@pytest.mark.parametrize("auto_height", [True, False])
+def test_native_table_wraps_without_losing_rows_and_repeats_columns(auto_height: bool) -> None:
     data = laboratory_data(12)
-    report = load(payload)
+    report = native_table_report(auto_height=auto_height)
     pages = pdf_pages(report, data)
     extracted = [page.extract_text() for page in pages]
     assert len(pages) > 1
     assert all("Measured Result" in text and "Measured Remarks" in text for text in extracted)
     assert TOKEN in "".join("".join(extracted).split())
-    assert "LAB-01\n0\n" in extracted[0]
+    assert "LAB-01 0 M01 line one" in " ".join(extracted[0].split())
     assert all(sum(text.count(f"LAB-{i:02d}") for text in extracted) == 1 for i in range(1, 13))
     html = render_html(report, data)
     assert html.count("Measured Result") == len(pages)
@@ -230,6 +234,75 @@ def test_native_table_wraps_without_losing_rows_and_repeats_columns(auto_height:
     data["results"][0]["result"] = "Oversized cell " * 250
     with pytest.raises(ReportValidationError, match="native table row is taller"):
         render_pdf(report, data)
+
+
+@pytest.mark.parametrize("pagination", [True, False])
+def test_fixed_wrapped_table_box_stops_before_the_footer(pagination: bool) -> None:
+    report = native_table_report(auto_height=False, table_height=275)
+    report.page.pagination["enabled"] = pagination
+    data = laboratory_data(2)
+    html = render_html(report, data)
+    assert 'top: 150.0px; width: 640.0px; height: 232.0px' in html
+    assert "Synthetic laboratory reviewer" in html
+
+    page, = pdf_pages(report, data)
+    table_boxes = [
+        (float(y), float(height))
+        for operands, operator in page.get_contents().operations
+        if operator == b"re"
+        for x, y, width, height in (operands,)
+        if float(x) == 27 and float(width) == 480 and float(height) > 150
+    ]
+    assert table_boxes
+    assert all((y, height) == pytest.approx((51, 174)) for y, height in table_boxes)
+    assert "Synthetic laboratory reviewer" in page.extract_text()
+
+
+def test_growth_moves_touching_objects_with_fractional_coordinates() -> None:
+    report = load({
+        "page": {"width": 8.5, "height": 11, "unit": "in"},
+        "objects": [
+            {
+                "id": "result", "type": "text", "text": "First line\nSecond line",
+                "x": 1, "y": 0.1, "width": 2, "height": 0.2,
+                "properties": {"word_wrap": True, "can_grow": True},
+            },
+            {
+                "id": "status", "type": "text", "text": "Checked",
+                "x": 1, "y": 0.3, "width": 2, "height": 0.2,
+            },
+        ],
+    })
+    page, = build_render_pages(create_render_context(report))
+    result, status = (obj for obj, _ in page.objects)
+    assert result.height > 0.2
+    assert status.y == pytest.approx(result.y + result.height)
+
+
+@pytest.mark.parametrize(
+    ("unit", "units_per_px"), [("in", 1 / 96), ("mm", 25.4 / 96), ("cm", 2.54 / 96)]
+)
+def test_grouped_wrapping_in_physical_page_units(unit: str, units_per_px: float) -> None:
+    payload = laboratory_template(grouped=True)
+    page = payload["page"]
+    page["unit"] = unit
+    for key in ("width", "height", "margin_top", "margin_bottom"):
+        page[key] *= units_per_px
+    for obj in payload["objects"]:
+        for key in ("x", "y", "width", "height"):
+            obj[key] *= units_per_px
+        obj["style"]["font_size"] *= 0.75
+
+    report = load(payload)
+    data = laboratory_data(6)
+    pages = pdf_pages(report, data)
+    assert len(pages) == 3
+    assert len(pages) == render_html(report, data).count('class="slim-report-page"')
+    assert tuple(pages[0].mediabox)[2:] == pytest.approx((540, 337.5))
+    text = "".join(page.extract_text() for page in pages)
+    assert TOKEN in "".join(text.split())
+    assert "M06 END." in text
+    assert text.count("Synthetic laboratory reviewer") == len(pages)
 
 
 def test_flask_preview_returns_controlled_error_without_partial_document(tmp_path: Path) -> None:

@@ -105,11 +105,11 @@ def test_flask_adapter_serves_framework_agnostic_designer_ui(tmp_path: Path) -> 
     html = response.get_data(as_text=True)
     assert ">Report Designer</span>" in html
     assert ">Slim Report Designer</span>" not in html
-    assert "<title>Slim Report Designer</title>" in html
-    assert '<span class="brand-mark">SR</span>' in html
+    assert '<title id="designer-page-title">Slim Report Designer</title>' in html
+    assert '<span class="brand-mark" id="designer-brand-mark">SR</span>' in html
     assert "Click a tool to add it to the page." in html
     assert 'id="selected-object"' in html
-    assert 'window.SLIM_REPORT_API_BASE = "/report-designer/api";' in html
+    assert '<meta name="slim-report-api-base" content="/report-designer/api">' in html
     assert script_response.status_code == 200
     assert script_response.mimetype in {"application/javascript", "text/javascript"}
     assert "createCanvasController" in script_response.get_data(as_text=True)
@@ -148,10 +148,11 @@ def test_flask_adapter_supports_app_factory_custom_prefix_and_runtime_config(
 
     assert designer_response.status_code == 200
     html = designer_response.get_data(as_text=True)
-    assert 'window.SLIM_REPORT_API_BASE = "/custom/reports/api";' in html
-    assert '"templateId": "lab-template"' in html
-    assert '"csrfHeaderName": "X-CSRFToken"' in html
-    assert '"csrfToken": "csrf-123"' in html
+    assert '<meta name="slim-report-api-base" content="/custom/reports/api">' in html
+    assert '<meta name="slim-report-template-id" content="lab-template">' in html
+    assert '<meta name="slim-report-csrf-header" content="X-CSRFToken">' in html
+    assert '<meta name="slim-report-csrf-token" content="csrf-123">' in html
+    assert "window.SLIM_REPORT_API_BASE" not in html
     assert list_response.status_code == 200
     assert list_response.get_json()["templates"][0]["id"] == "lab-template"
     assert list_response.get_json()["templates"][0]["name"] == "Lab Result"
