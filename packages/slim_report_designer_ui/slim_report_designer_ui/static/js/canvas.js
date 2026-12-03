@@ -444,6 +444,16 @@ function renderObject(object, selectedIds = [], primarySelectedId = null, unit =
   element.style.justifyContent = horizontalFlexAlign(style.align);
   element.style.alignItems = verticalFlexAlign(style.vertical_align);
 
+  if (object.type === "text" || object.type === "field") {
+    const { word_wrap: wrap, can_grow: grow, text_padding: padding } = object.properties || {};
+    if (wrap !== undefined || grow || padding !== undefined) {
+      element.style.display = "block";
+      element.style.whiteSpace = wrap ? "pre-wrap" : grow ? "pre" : "nowrap";
+      element.style.overflowWrap = wrap ? "anywhere" : "normal";
+      element.style.padding = `${Number(padding) || 0}px`;
+    }
+  }
+
   if (object.type === "text") {
     element.textContent = object.text || object.properties?.text || "Text";
   } else if (object.type === "field") {

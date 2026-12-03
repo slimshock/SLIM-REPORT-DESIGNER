@@ -13,6 +13,7 @@ from .context import (
     RenderContext,
     RenderObject,
     context_with_page_numbers,
+    convert_unit,
     create_render_context,
     get_array_by_path,
     get_row_value,
@@ -26,6 +27,14 @@ from .context import (
 )
 from .pagination import build_render_pages
 from .qrcode import QR_GRID_SIZE, qr_module_matrix
+from .table_text import standalone_table_text, table_length_pt
+from .text_layout import (
+    TextLayout,
+    assert_text_height,
+    measure_object_text,
+    resolve_layout_value,
+    uses_text_layout,
+)
 
 
 def render_html(
@@ -154,6 +163,8 @@ def render_html_object(obj: RenderObject, context: RenderContext) -> str:
     if resolved_obj is None:
         return ""
     obj = resolved_obj
+    if uses_text_layout(obj):
+        return _render_measured_object(obj, context)
     if obj.type == "text":
         return _render_text(obj, context)
     if obj.type == "field":
@@ -470,7 +481,11 @@ def _render_table(obj: RenderObject, context: RenderContext) -> str:
         float(spec["header"].get("height", 24) or 24) if spec["header"].get("visible", True) else 0
     )
     auto_height = bool(spec.get("auto_height", True))
-    if auto_height:
+    measured = standalone_table_text(obj, context)
+    if measured is not None:
+        header_height = convert_unit(table_length_pt(header_height, context), "pt", "px")
+        row_height = convert_unit(table_length_pt(row_height, context), "pt", "px")
+    if auto_height or measured is not None:
         visible_rows = rows
     else:
         available_height = max(object_height - header_height, 0)
@@ -478,7 +493,11 @@ def _render_table(obj: RenderObject, context: RenderContext) -> str:
         visible_rows = rows[:max_rows]
     empty = escape(str(spec.get("empty_message", "")))
     empty_row_count = 1 if not visible_rows and empty else 0
-    content_height = header_height + ((len(visible_rows) + empty_row_count) * row_height)
+    body_height = (
+        convert_unit(sum(row.height for row in measured.rows), "pt", "px")
+        if measured else len(visible_rows) * row_height
+    )
+    content_height = header_height + body_height + empty_row_count * row_height
     render_height = content_height if auto_height else object_height
     border_width = float(spec["border"].get("width", 1) or 0)
     border_width = border_width if spec["border"].get("show", True) else 0
@@ -514,9 +533,11 @@ def _render_table(obj: RenderObject, context: RenderContext) -> str:
     if visible_rows:
         body_rows = []
         for row_index, row in enumerate(visible_rows):
+            measured_row = measured.rows[row_index] if measured else None
+            height = convert_unit(measured_row.height, "pt", "px") if measured_row else row_height
             row_data = row if isinstance(row, dict) else {}
             if _is_section_table_row(row_data):
-                body_rows.append(_table_section_row(row_data, spec, len(columns), row_height))
+                body_rows.append(_table_section_row(row_data, spec, len(columns), height))
                 continue
             row_bg = (
                 spec["row"].get("alternate_background_color")
@@ -524,8 +545,11 @@ def _render_table(obj: RenderObject, context: RenderContext) -> str:
                 else spec["row"].get("background_color", "#ffffff")
             )
             cells = "".join(
-                _table_body_cell(column, row_data, spec, context, row_bg, row_height)
-                for column in columns
+                _table_body_cell(
+                    column, row_data, spec, context, row_bg, height,
+                    measured_row.cells[index] if measured_row else None,
+                )
+                for index, column in enumerate(columns)
             )
             body_rows.append(f"<tr>{cells}</tr>")
         body_html = f"<tbody>{''.join(body_rows)}</tbody>"
@@ -554,6 +578,61 @@ def _render_table(obj: RenderObject, context: RenderContext) -> str:
         f'style="{wrapper_style}">'
         f'<table style="{table_style}">{colgroup}{header_html}{body_html}</table>'
         "</div>"
+    )
+
+
+def _render_measured_object(obj: RenderObject, context: RenderContext) -> str:
+    x, y, width, height = object_px(obj, context.page.unit)
+    layout = measure_object_text(obj, context, resolve_layout_value(obj, context))
+    assert_text_height(obj.id, layout, convert_unit(height, "px", "pt"))
+    background = escape(str(obj.style.get("background_color", "transparent")), quote=True)
+    overflow = "hidden" if layout.clip else "visible"
+    css = f"{_position_style(x, y, width, height)} background: {background}; overflow: {overflow};"
+    lines = _measured_html_lines(layout, obj.style, height)
+    return (
+        f'<div class="slim-report-object" data-slim-object="{escape(obj.id, quote=True)}" '
+        f'style="{css}">{lines}</div>'
+    )
+
+
+def _measured_html_lines(layout: TextLayout, style: dict[str, Any], height_px: float) -> str:
+    if layout.font.startswith("Helvetica"):
+        family = "Arial, Helvetica, sans-serif"
+    elif layout.font.startswith("Times-"):
+        family = "'Times New Roman', Times, serif"
+    elif layout.font.startswith("Courier"):
+        family = "'Courier New', Courier, monospace"
+    else:
+        name = "".join(char for char in str(style.get("font_family", "")) if char.isalnum()
+                       or char in " -_")
+        family = f"'{escape(name, quote=True)}', sans-serif"
+
+    align = style.get("align", "left")
+    align = align if align in ("left", "center", "right") else "left"
+    vertical = style.get("vertical_align", "top")
+    color = escape(str(style.get("color", "#000000")), quote=True)
+    weight = "700" if style.get("bold") else "400"
+    slant = "italic" if style.get("italic") else "normal"
+    decoration = "underline" if style.get("underline") else "none"
+    padding = convert_unit(layout.padding, "pt", "px")
+    extra = max(0, height_px - convert_unit(layout.height, "pt", "px"))
+    top = padding
+    if vertical == "middle":
+        top += extra / 2
+    elif vertical == "bottom":
+        top += extra
+    line_height = convert_unit(layout.glyph_height, "pt", "px")
+    leading = convert_unit(layout.leading, "pt", "px")
+    font_size = convert_unit(layout.font_size, "pt", "px")
+    css = (
+        f"position: absolute; display: block; left: {padding}px; right: {padding}px; "
+        f"white-space: pre; font-family: {family}; font-size: {font_size}px; "
+        f"line-height: {line_height}px; text-align: {align}; font-weight: {weight}; "
+        f"font-style: {slant}; text-decoration: {decoration}; color: {color};"
+    )
+    return "\n".join(
+        f'<span style="{css} top: {top + index * leading}px;">{escape(line.text)}</span>'
+        for index, line in enumerate(layout.lines)
     )
 
 
@@ -604,6 +683,7 @@ def _table_body_cell(
     context: RenderContext,
     row_background: object,
     row_height: float,
+    layout: TextLayout | None = None,
 ) -> str:
     style = _table_resolved_cell_style(column, row, spec, context)
     color = escape(str(style.get("color", spec["row"].get("color", "#111827"))), quote=True)
@@ -611,6 +691,13 @@ def _table_body_cell(
     font_size = float(style.get("font_size", spec["row"].get("font_size", 10)) or 10)
     bold = bool(style.get("bold", False))
     align = str(style.get("align", column.get("align", spec["row"].get("align", "left"))))
+    if layout is not None:
+        lines = _measured_html_lines(layout, {**style, "vertical_align": "middle"}, row_height)
+        return (
+            f'<td style="height: {row_height}px; box-sizing: border-box; padding: 0; '
+            f'position: relative; background: {background}; {_table_cell_border_style(spec)}">'
+            f'{lines}</td>'
+        )
     wrap = bool(style.get("wrap", column.get("wrap", False)))
     white_space = "normal" if wrap else "nowrap"
     return _table_cell(

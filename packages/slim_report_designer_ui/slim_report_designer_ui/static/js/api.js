@@ -518,6 +518,16 @@ function openHtmlPreview(html) {
 }
 
 function localPreviewHtml(template) {
+  if ((template.objects || []).some((object) => {
+    const props = object.properties || {};
+    if (object.type === "text" || object.type === "field") {
+      return ["word_wrap", "can_grow", "text_overflow", "text_padding"].some((name) => name in props);
+    }
+    const columns = object.columns || props.columns;
+    return object.type === "table" && Array.isArray(columns) && columns.some((column) => column?.wrap);
+  })) {
+    throw new Error("Previewing measured text requires a backend API.");
+  }
   const page = template.page || {};
   const bands = (template.bands || []).map((band) => localBandHtml(band, page.unit)).join("\n");
   const objects = localObjectsHtml(template, page.unit);

@@ -3,16 +3,27 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .context import (
     RenderBand,
     RenderContext,
     RenderObject,
+    context_with_page_numbers,
+    convert_unit,
     get_array_by_path,
     get_row_value,
 )
+from .table_text import TableTextPage, TableTextRow, prepare_table_text
+from .text_flow import (
+    MAX_LAYOUT_OBJECTS,
+    MAX_LAYOUT_PAGES,
+    TextBudget,
+    assert_object_bounds,
+    measure_scope,
+)
+from .text_layout import FIT_TOLERANCE, text_error, uses_text_layout
 
 PAGINATION_DEFAULTS: dict[str, bool] = {
     "enabled": True,
@@ -45,6 +56,33 @@ def build_render_pages(context: RenderContext) -> list[RenderPagePlan]:
     settings = get_pagination_settings(context)
     repeat = get_detail_repeat(context)
     table = first_paginated_table(context)
+    dynamic = [obj for obj in context.objects if obj.visible and uses_text_layout(obj)]
+    budget = TextBudget()
+    if dynamic and repeat:
+        path = str(repeat.get("data_path", ""))
+        quantity = len(get_array_by_path(context.data, path))
+        if quantity * max(len(context.objects), 1) > MAX_LAYOUT_OBJECTS:
+            raise text_error("report", "expanded report exceeds the layout object limit")
+        flow_bands = {"detail", *(band.id for band in get_group_bands(context))}
+        if quantity and any(obj.band in flow_bands for obj in dynamic):
+            pages = measured_repeat_pages(context, repeat, settings, budget)
+        else:
+            pages = legacy_render_pages(context, repeat, table, settings)
+    else:
+        pages = legacy_render_pages(context, repeat, table, settings)
+    if not dynamic:
+        return pages
+    if len(pages) > MAX_LAYOUT_PAGES:
+        raise text_error("report", "report exceeds the layout page limit")
+    return [layout_fixed_bands(page, context, len(pages), budget) for page in pages]
+
+
+def legacy_render_pages(
+    context: RenderContext,
+    repeat: dict[str, Any] | None,
+    table: RenderObject | None,
+    settings: dict[str, bool],
+) -> list[RenderPagePlan]:
     if not settings["enabled"]:
         return [single_page_plan(context)]
     if repeat:
@@ -274,6 +312,218 @@ def grouped_repeat_render_pages(
     return pages or [single_page_plan(context)]
 
 
+def layout_fixed_bands(
+    page: RenderPagePlan, context: RenderContext, page_count: int, budget: TextBudget
+) -> RenderPagePlan:
+    """Measure fixed scopes after page bindings have their final values."""
+    scope_indices: dict[str, list[int]] = {}
+    for index, (obj, obj_context) in enumerate(page.objects):
+        if "__slim_row__" not in obj_context.data and "__slim_group__" not in obj_context.data:
+            scope_indices.setdefault(obj.band, []).append(index)
+    bands = {band.id: band for band in context.bands}
+    placed = dict(enumerate(page.objects))
+    for band_id, indices in scope_indices.items():
+        original = [page.objects[index][0] for index in indices]
+        if not any(obj.visible and uses_text_layout(obj) for obj in original):
+            continue
+        numbered = context_with_page_numbers(context, page.index + 1, page_count)
+        measured = measure_scope(original, numbered, budget)
+        by_identity = {obj.id: obj for obj in measured}
+        band = bands.get(band_id)
+        top = band.y if band else 0
+        bottom = top + band.height if band else context.page.height_px
+        for index, obj in zip(indices, original, strict=True):
+            result = by_identity.get(obj.id)
+            if result is None:
+                placed.pop(index)
+                continue
+            if result is not obj or uses_text_layout(result):
+                assert_object_bounds(
+                    result, context, top, bottom, check_width=uses_text_layout(result)
+                )
+            if result is not obj and result.type == "table":
+                raise text_error(result.id, "growth cannot reposition a paginated table")
+            placed[index] = (result, page.objects[index][1])
+    return replace(page, objects=list(placed.values()))
+
+
+def measured_repeat_pages(
+    context: RenderContext,
+    repeat: dict[str, Any],
+    settings: dict[str, bool],
+    budget: TextBudget,
+) -> list[RenderPagePlan]:
+    """Pack measured rows and their group bands into the printable body."""
+    path = str(repeat["data_path"])
+    rows = get_array_by_path(context.data, path)
+    row_height = float(repeat.get("row_height", 22) or 22)
+    if not math.isfinite(row_height) or row_height <= 0:
+        raise text_error("detail", "row height must be positive")
+    detail = get_detail_band(context)
+    assert detail is not None
+    group_band = get_group_header_band(context)
+    header = group_band
+    footer = get_group_footer_band(context) if header else None
+    header = header if header and header.visible else None
+    footer = footer if footer and footer.visible else None
+    scopes = {
+        band.id: [obj for obj in context.objects if obj.band == band.id]
+        for band in (detail, header, footer)
+        if band is not None
+    }
+    if any(obj.visible and obj.type == "table" and table_data_path(obj)
+           for obj in scopes[detail.id]):
+        raise text_error("detail", "a repeating Detail row cannot contain an array-bound table")
+    top, bottom = measured_body_limits(context, header, settings)
+    pages: list[RenderPagePlan] = []
+    objects: list[tuple[RenderObject, RenderContext]] = []
+    bands: list[RenderBand] = []
+    cursor = top
+
+    def start_page() -> None:
+        nonlocal objects, bands, cursor
+        if len(pages) >= MAX_LAYOUT_PAGES:
+            raise text_error("report", "report exceeds the layout page limit")
+        objects = outside_objects_for_page(
+            context, len(pages), settings, exclude_band_types={"group_header", "group_footer"}
+        )
+        bands = bands_for_grouped_page(context, len(pages), settings)
+        cursor = top
+
+    def reserve(height: float, label: str) -> bool:
+        if height > bottom - top + FIT_TOLERANCE:
+            raise text_error(label, "row or group block is taller than the available page body")
+        if cursor + height <= bottom + FIT_TOLERANCE:
+            return False
+        if not settings["enabled"]:
+            raise text_error(label, "content exceeds the page body with pagination disabled")
+        pages.append(RenderPagePlan(len(pages), bands, objects))
+        start_page()
+        return True
+
+    def append_block(block: FlowBlock) -> None:
+        nonlocal cursor
+        unit = context.page.unit
+        bands.append(replace(
+            block.band, id=f"{block.band.id}__{len(pages)}_{len(bands)}",
+            y=cursor, height=block.height,
+        ))
+        offset = convert_unit(cursor - block.band.y, "px", unit)
+        for obj in block.objects:
+            if not obj.visible:
+                continue
+            placed = replace(obj, id=f"{obj.id}{block.suffix}", y=obj.y + offset)
+            assert_object_bounds(
+                placed, context, cursor, cursor + block.height, check_width=uses_text_layout(placed)
+            )
+            objects.append((placed, block.context))
+        cursor += block.height
+
+    groups = (
+        sort_groups(group_rows(rows, get_group_field(context), path),
+                    str(group_band.group.get("sort", "none")))
+        if group_band else [RowGroup("", rows, "")]
+    )
+    start_page()
+    row_index = 0
+    for group in groups:
+        group_context = context_with_group(context, group) if group_band else context
+        heading = (
+            measure_block(header, scopes[header.id], group_context, header.height, budget,
+                          f"__group_{row_index}")
+            if header else None
+        )
+        ending = (
+            measure_block(footer, scopes[footer.id], group_context, footer.height, budget,
+                          f"__group_{row_index}")
+            if footer else None
+        )
+        heading_height = heading.height if heading else 0.0
+        for index, row in enumerate(group.rows):
+            row_data = row if isinstance(row, dict) else {}
+            row_context = (
+                context_with_row_group(context, row_data, path, group)
+                if group_band else context_with_row(context, row_data, path)
+            )
+            block = measure_block(
+                detail, scopes[detail.id], row_context, row_height, budget, f"__row_{row_index}"
+            )
+            # Keep the heading with its first row, including when a group continues.
+            required = block.height + heading_height
+            if index == len(group.rows) - 1 and ending:
+                if required + ending.height <= bottom - top + FIT_TOLERANCE:
+                    required += ending.height
+            if required > bottom - top + FIT_TOLERANCE:
+                raise text_error(
+                    f"detail row {row_index + 1}",
+                    "row with its group heading is taller than the available page body",
+                )
+            if index == 0:
+                reserve(required, f"detail row {row_index + 1}")
+                if heading:
+                    append_block(heading)
+            else:
+                remaining = required - heading_height
+                if reserve(remaining, f"detail row {row_index + 1}") and heading:
+                    append_block(heading)
+            append_block(block)
+            row_index += 1
+        if ending:
+            reserve(ending.height, "group footer")
+            append_block(ending)
+
+    pages.append(RenderPagePlan(len(pages), bands, objects))
+    return pages
+
+
+@dataclass(frozen=True)
+class FlowBlock:
+    band: RenderBand
+    objects: list[RenderObject]
+    context: RenderContext
+    height: float
+    suffix: str
+
+
+def measure_block(
+    band: RenderBand,
+    objects: list[RenderObject],
+    context: RenderContext,
+    minimum_height: float,
+    budget: TextBudget,
+    suffix: str,
+) -> FlowBlock:
+    unit = context.page.unit
+    measured = measure_scope(objects, context, budget)
+    original_bottom = max(
+        (convert_unit(obj.y + obj.height, unit, "px") - band.y for obj in objects if obj.visible),
+        default=0.0,
+    )
+    measured_bottom = max(
+        (convert_unit(obj.y + obj.height, unit, "px") - band.y for obj in measured if obj.visible),
+        default=0.0,
+    )
+    height = max(minimum_height, measured_bottom + max(minimum_height - original_bottom, 0))
+    return FlowBlock(band, measured, context, height, suffix)
+
+
+def measured_body_limits(
+    context: RenderContext, group_header: RenderBand | None, settings: dict[str, bool]
+) -> tuple[float, float]:
+    top = get_grouped_content_top(context, group_header)
+    bottom = min(get_content_bottom(context), context.page.height_px)
+    header = get_header_band(context)
+    if header and header.visible:
+        top = max(top, header.y + header.height)
+    if settings["respect_margins"]:
+        margin = context.report.page.margin
+        top = max(top, convert_unit(margin.top, context.page.unit, "px"))
+        bottom = min(
+            bottom, context.page.height_px - convert_unit(margin.bottom, context.page.unit, "px")
+        )
+    return top, bottom
+
+
 def table_render_pages(
     context: RenderContext,
     table: RenderObject,
@@ -282,6 +532,45 @@ def table_render_pages(
     """Build pages for one basic array-bound Detail table."""
     data_path = table_data_path(table)
     rows = get_array_by_path(context.data, data_path)
+    top, bottom = measured_body_limits(context, None, settings)
+    measured = prepare_table_text(table, context, top=top, bottom=bottom)
+    if measured is not None and rows:
+        measured_pages: list[RenderPagePlan] = []
+        page_start = 0
+        page_rows: list[TableTextRow] = []
+        used = 0.0
+
+        def append_table_page() -> None:
+            index = len(measured_pages)
+            if index >= MAX_LAYOUT_PAGES:
+                raise text_error(table.id, "native table exceeds the layout page limit")
+            objects = outside_objects_for_page(context, index, settings)
+            objects.extend((obj, context) for obj in non_table_detail)
+            page_table = table_page_object(context, table, index, page_start,
+                                           rows[page_start:page_start + len(page_rows)])
+            page_table = replace(page_table, table_text=TableTextPage(page_rows))
+            objects.append((page_table, context))
+            measured_pages.append(
+                RenderPagePlan(index, bands_for_page(context, index, settings), objects)
+            )
+
+        non_table_detail = [
+            obj for obj in context.objects if obj.band == "detail" and obj.id != table.id
+        ]
+        for index, row in enumerate(measured.measure_rows(table, context, TextBudget())):
+            if row.height > measured.capacity + FIT_TOLERANCE:
+                raise text_error(
+                    f"{table.id} row {index + 1}",
+                    "native table row is taller than the available page body",
+                )
+            if used + row.height > measured.capacity + FIT_TOLERANCE:
+                append_table_page()
+                page_start, page_rows, used = index, [], 0.0
+            page_rows.append(row)
+            used += row.height
+        append_table_page()
+        return measured_pages
+
     rows_per_page = table_rows_per_page(context, table)
     non_table_detail = [
         obj for obj in context.objects if obj.band == "detail" and obj.id != table.id

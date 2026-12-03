@@ -4,6 +4,11 @@ The Designer UI is the framework-agnostic visual editor for Slim Report Designer
 
 It is an early-alpha editor for building and editing JSON report templates with a visual canvas. It is useful today for lab-style reports, fixed layouts, fields, bands, images, barcode/QR labels, basic tables, and repeating Detail rows.
 
+Select a text or field object to open **Text Layout** in the Inspector. Set text
+wrapping, vertical growth and line spacing there. Use server Preview to check
+measured heights and page breaks. See [text layout properties](text-layout.md)
+for template settings and flow rules.
+
 ## Purpose
 
 The designer lets users edit reports without writing Python. It produces the same JSON template shape that `slim_report_core.serialization.JSONSerializer` can load into a `Report`.

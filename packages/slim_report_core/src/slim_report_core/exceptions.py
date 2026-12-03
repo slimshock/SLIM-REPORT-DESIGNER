@@ -9,6 +9,10 @@ class ReportValidationError(SlimReportError):
     """Raised when report data does not match the expected structure."""
 
 
+class TextLayoutError(ReportValidationError):
+    """Report content cannot be laid out under the configured text rules."""
+
+
 class ReportSerializationError(SlimReportError):
     """Raised when report JSON cannot be read or written."""
 

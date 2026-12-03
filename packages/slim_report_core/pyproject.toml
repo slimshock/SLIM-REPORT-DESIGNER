@@ -31,8 +31,15 @@ dependencies = [
 mysql = ["PyMySQL>=1.1,<2"]
 sqlalchemy = ["SQLAlchemy>=1.4"]
 database = ["PyMySQL>=1.1,<2", "SQLAlchemy>=1.4"]
-test = ["pytest>=8,<9"]
-dev = ["build>=1.2,<2", "mypy>=1.10,<2", "pytest>=8,<9", "ruff>=0.6,<1", "twine>=5,<7"]
+test = ["pytest>=8,<9", "pypdf>=5,<7"]
+dev = [
+  "build>=1.2,<2",
+  "mypy>=1.10,<2",
+  "pytest>=8,<9",
+  "pypdf>=5,<7",
+  "ruff>=0.6,<1",
+  "twine>=5,<7",
+]
 docs = ["mkdocs>=1.6,<2"]
 all = ["PyMySQL>=1.1,<2", "SQLAlchemy>=1.4"]
 

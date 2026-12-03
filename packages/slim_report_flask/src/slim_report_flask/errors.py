@@ -54,7 +54,7 @@ from slim_report_core.assets import (
     AssetStorageError,
     AssetTypeError,
 )
-from slim_report_core.exceptions import ReportSerializationError
+from slim_report_core.exceptions import ReportSerializationError, TextLayoutError
 from slim_report_core.storage import (
     TemplateIdError,
     TemplateNotFoundError,
@@ -82,6 +82,14 @@ class SafeError:
 
 
 _MAPPINGS: tuple[tuple[type[BaseException], SafeError], ...] = (
+    (
+        TextLayoutError,
+        SafeError(
+            "report_text_layout",
+            "Report text cannot be rendered with the configured size, font, or page limits.",
+            400,
+        ),
+    ),
     (
         CredentialUnavailableError,
         SafeError(

@@ -219,12 +219,14 @@ export function renderInspector(
 
   if (object.type === "text") {
     form.appendChild(section("Content", [
-      fieldRow("text", object.text || object.properties?.text || "")
+      fieldRow("text", object.text || object.properties?.text || "", { type: "textarea", rows: 3 })
     ]));
     form.appendChild(section("Data Binding", datasetBindingFields(object, template)));
+    form.appendChild(section("Text Layout", textLayoutFields(object)));
     form.appendChild(section("Style", textStyleFields(object)));
   } else if (object.type === "field") {
     form.appendChild(section("Content", fieldContentFields(object, template, fields, sampleData)));
+    form.appendChild(section("Text Layout", textLayoutFields(object)));
     form.appendChild(section("Style", textStyleFields(object)));
   } else if (object.type === "rectangle") {
     form.appendChild(section("Style", [
@@ -459,11 +461,28 @@ function renderBandInspector(template, activeBandId = "detail", fields = []) {
   return fragment;
 }
 
+function textLayoutFields(object) {
+  const wrap = object.properties?.word_wrap;
+  return [
+    fieldRow("Text wrapping", wrap === undefined ? "" : String(wrap), {
+      type: "select",
+      name: "word_wrap",
+      options: [["", "Template default"], ["false", "Single line"], ["true", "Wrap text"]]
+    }),
+    fieldRow("Vertical growth", object.properties?.can_grow === true, {
+      type: "checkbox",
+      name: "can_grow"
+    }),
+    styleField("line_height", object, "number", {
+      label: "Line spacing", step: "0.1", min: "0.5", max: "5"
+    })
+  ];
+}
+
 function textStyleFields(object) {
   return [
     styleField("font_family", object, "select", { options: fontFamilyOptions() }),
     styleField("font_size", object, "number"),
-    styleField("line_height", object, "number", { step: "0.1", min: "0.5" }),
     styleField("bold", object, "checkbox"),
     styleField("italic", object, "checkbox"),
     styleField("underline", object, "checkbox"),
@@ -961,6 +980,20 @@ function applyInput(template, object, input) {
   }
   if (input.name === "source_mode" || input.name === "maintain_aspect_ratio") {
     setObjectPropertyValue(object, input.name, inputValue(input, value));
+    return;
+  }
+  if (input.name === "word_wrap" || input.name === "can_grow") {
+    if (value === "" || (input.name === "can_grow" && !value)) {
+      if (object.properties) {
+        delete object.properties[input.name];
+      }
+    } else {
+      object.properties = object.properties || {};
+      object.properties[input.name] = value === true || value === "true";
+      if (input.name === "can_grow" && object.properties.text_overflow === "clip") {
+        delete object.properties.text_overflow;
+      }
+    }
     return;
   }
   if (input.name === "text") {

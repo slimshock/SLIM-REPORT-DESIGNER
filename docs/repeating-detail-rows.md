@@ -26,7 +26,7 @@ Repeating is configured on the Detail band:
 Settings:
 
 - `data_path`: array path in render data
-- `row_height`: vertical offset between repeated rows
+- `row_height`: vertical offset for fixed rows and minimum height for measured rows
 - `preview_rows`: number of sample rows shown by the designer
 - `empty_message`: message shown when no records exist
 
@@ -57,17 +57,15 @@ A field with `"binding": "test"` renders `WBC` in the first row and `RBC` in the
 
 The designer can use `data.sample` and `preview_rows` to show repeated rows on the canvas while editing.
 
-## HTML Preview Behavior
+## HTML and PDF Rendering
 
-HTML preview repeats Detail-band objects for each row found at `data_path`. It offsets repeated objects by `row_height` and creates additional page containers when rows exceed the available detail area.
-
-## PDF Export Behavior
-
-PDF export uses the same row data and row-relative binding behavior as HTML preview. Long repeated data continues onto additional PDF pages.
+Server HTML preview and PDF export use the same row-relative bindings and page plan.
+Rows with measured text can grow and advance subsequent rows by their measured height.
+See [Text wrapping, vertical growth and pagination](text-layout.md) for object settings,
+group placement, margin handling and whole-row page limits.
 
 ## Current Limitations
 
 - Advanced pagination controls such as custom page breaks and widow/orphan rules are not implemented yet.
 - Group headers/footers can surround repeated Detail rows, but advanced keep-together and group pagination controls are future work.
-- Advanced table features are separate future work.
 - Only Detail band repeating is supported.

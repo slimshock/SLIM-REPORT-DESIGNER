@@ -295,3 +295,25 @@ def test_pre_cancelled_preview_opens_no_execution_stream() -> None:
             live_report(), cancellation_token=token
         )
     assert execution.open_count == 0
+
+
+def test_live_preview_measures_rows_and_renders_dataset_text_literally() -> None:
+    report = live_report()
+    field = next(obj for obj in report.objects if obj.id == "patient_name")
+    field.properties.update(word_wrap=True, can_grow=True)
+    long_value = (
+        "A long synthetic result with assay notes. " * 5 + "\n{{page.number}} <review>"
+    )
+    stream = FakeStream([
+        DatasetRow(1, {"name": long_value}),
+        DatasetRow(2, {"name": long_value}),
+        DatasetRow(3, {"name": 0}),
+    ])
+    service = RuntimeReportRenderService(execution_service=FakeExecutionService(stream))
+    result = service.render_html(report)
+    assert stream.closed
+    assert result.summary.row_count == 3
+    assert result.summary.page_count == 2
+    assert result.html.count("{{page.number}} &lt;review&gt;") == 2
+    assert ">0</span>" in result.html
+    assert result.html.count(">Footer</div>") == 2

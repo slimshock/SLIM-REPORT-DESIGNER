@@ -8,7 +8,6 @@ from typing import Any
 
 from ..assets.resolver import ResolvedImageSource, resolve_image_source
 from ..exceptions import ExporterError, ReportValidationError
-from ..formula import evaluate_condition
 from ..report import Report
 from .context import (
     RenderContext,
@@ -17,8 +16,6 @@ from .context import (
     convert_unit,
     create_render_context,
     get_array_by_path,
-    get_row_value,
-    get_value_by_path,
     object_pt,
     object_with_conditional_style,
     resolve_bound_object_value,
@@ -28,6 +25,27 @@ from .context import (
 )
 from .pagination import build_render_pages
 from .qrcode import QR_GRID_SIZE, qr_module_matrix
+from .table_text import (
+    TableTextRow,
+    is_section_table_row,
+    standalone_table_text,
+    table_cell_value,
+    table_column_widths,
+    table_length_pt,
+    table_resolved_cell_style,
+    table_spec,
+)
+from .text_layout import (
+    TextLayout,
+    assert_text_height,
+    font_name,
+    measure_object_text,
+    resolve_layout_value,
+    uses_text_layout,
+)
+from .text_layout import (
+    font_size_pt as _font_size_pt,
+)
 
 
 def render_pdf(
@@ -105,6 +123,9 @@ def render_pdf_object(canvas: Any, obj: RenderObject, context: RenderContext) ->
     if resolved_obj is None:
         return
     obj = resolved_obj
+    if uses_text_layout(obj):
+        _render_measured_object(canvas, obj, context)
+        return
     if obj.type == "text":
         _render_text(canvas, obj, context)
         return
@@ -413,7 +434,7 @@ def _draw_qr_placeholder(
 
 def _render_table(canvas: Any, obj: RenderObject, context: RenderContext) -> None:
     x, y, width, object_height = object_pt(obj, context.page.unit)
-    spec = _table_spec(obj)
+    spec = table_spec(obj)
     columns = spec["columns"]
     rows_override = obj.properties.get("__slim_table_rows__")
     row_offset = int(obj.properties.get("__slim_table_row_offset__", 0) or 0)
@@ -422,29 +443,31 @@ def _render_table(canvas: Any, obj: RenderObject, context: RenderContext) -> Non
         if isinstance(rows_override, list)
         else get_array_by_path(context.data, spec["data_path"])
     )
-    row_height = _table_length_pt(spec["row"].get("height", 22), context)
+    row_height = table_length_pt(spec["row"].get("height", 22), context)
     header_height = (
-        _table_length_pt(spec["header"].get("height", 24), context)
+        table_length_pt(spec["header"].get("height", 24), context)
         if spec["header"].get("visible", True)
         else 0
     )
     border_width = (
-        _table_length_pt(spec["border"].get("width", 1), context)
+        table_length_pt(spec["border"].get("width", 1), context)
         if spec["border"].get("show", True)
         else 0
     )
-    col_widths = _table_column_widths(columns, width)
+    col_widths = table_column_widths(columns, width)
     auto_height = bool(spec.get("auto_height", True))
-    if auto_height:
+    measured = standalone_table_text(obj, context)
+    if auto_height or measured is not None:
         visible_rows = rows
     else:
         available_height = max(object_height - header_height, 0)
         max_rows = max(0, int(available_height // max(row_height, 1)))
         visible_rows = rows[:max_rows]
     has_empty_message = not visible_rows and bool(str(spec.get("empty_message", "")))
-    content_height = header_height + (
-        (len(visible_rows) + (1 if has_empty_message else 0)) * row_height
+    body_height = (
+        sum(row.height for row in measured.rows) if measured else len(visible_rows) * row_height
     )
+    content_height = header_height + body_height + (row_height if has_empty_message else 0)
     render_height = content_height if auto_height else object_height
     table_top = y
     table_bottom = y + render_height
@@ -477,19 +500,21 @@ def _render_table(canvas: Any, obj: RenderObject, context: RenderContext) -> Non
         cursor_y += header_height
 
     for row_index, row in enumerate(visible_rows):
+        measured_row = measured.rows[row_index] if measured else None
+        height = measured_row.height if measured_row else row_height
         row_data = row if isinstance(row, dict) else {}
-        if _is_section_table_row(row_data):
+        if is_section_table_row(row_data):
             _draw_table_section_row(
                 canvas,
                 context,
                 x,
                 cursor_y,
                 width,
-                row_height,
+                height,
                 row_data,
                 spec,
             )
-            cursor_y += row_height
+            cursor_y += height
             continue
         fill = (
             spec["row"].get("alternate_background_color")
@@ -497,7 +522,7 @@ def _render_table(canvas: Any, obj: RenderObject, context: RenderContext) -> Non
             else spec["row"].get("background_color", "#ffffff")
         )
         values = [
-            _table_cell_value(column, row_data, str(spec["data_path"]), context)
+            table_cell_value(column, row_data, str(spec["data_path"]), context)
             for column in columns
         ]
         _draw_table_row(
@@ -506,7 +531,7 @@ def _render_table(canvas: Any, obj: RenderObject, context: RenderContext) -> Non
             x,
             cursor_y,
             col_widths,
-            row_height,
+            height,
             values,
             fill_color=fill or "#ffffff",
             text_color=spec["row"].get("color", "#111827"),
@@ -514,12 +539,13 @@ def _render_table(canvas: Any, obj: RenderObject, context: RenderContext) -> Non
             bold=bool(spec["row"].get("bold", False)),
             aligns=[str(column.get("align", "left")) for column in columns],
             grid=spec["grid"],
+            measured=measured_row,
             cell_styles=[
-                _table_resolved_cell_style(column, row_data, spec, context)
+                table_resolved_cell_style(column, row_data, spec, context)
                 for column in columns
             ],
         )
-        cursor_y += row_height
+        cursor_y += height
 
     if has_empty_message:
         _draw_table_row(
@@ -560,6 +586,7 @@ def _draw_table_row(
     aligns: list[str],
     grid: dict[str, Any],
     cell_styles: list[dict[str, Any]] | None = None,
+    measured: TableTextRow | None = None,
 ) -> None:
     cursor_x = x
     for index, col_width in enumerate(col_widths):
@@ -580,6 +607,14 @@ def _draw_table_row(
                 fill=1,
             )
         _draw_table_grid(canvas, context, cursor_x, top_y, col_width, height, grid)
+        layout = measured.cells[index] if measured else None
+        if layout is not None:
+            _draw_measured_text(
+                canvas, context, cursor_x, top_y, col_width, height, layout,
+                {**cell_style, "vertical_align": "middle"},
+            )
+            cursor_x += col_width
+            continue
         value = values[index] if index < len(values) else ""
         canvas.setFont(font_name, cell_font_size)
         _set_fill_color(canvas, cell_color)
@@ -637,7 +672,7 @@ def _draw_table_grid(
     height: float,
     grid: dict[str, Any],
 ) -> None:
-    line_width = _table_length_pt(grid.get("width", 1), context)
+    line_width = table_length_pt(grid.get("width", 1), context)
     if line_width <= 0:
         return
     canvas.setLineWidth(line_width)
@@ -646,268 +681,6 @@ def _draw_table_grid(
         canvas.line(x, _pdf_y(context, top_y + height), x + width, _pdf_y(context, top_y + height))
     if grid.get("show_vertical", False):
         canvas.line(x + width, _pdf_y(context, top_y), x + width, _pdf_y(context, top_y + height))
-
-
-def _table_length_pt(value: Any, context: RenderContext) -> float:
-    length = float(value or 0)
-    if context.page.unit == "px":
-        return convert_unit(length, "px", "pt")
-    return length
-
-
-def _table_column_widths(columns: list[dict[str, Any]], table_width: float) -> list[float]:
-    raw_widths = [max(float(column.get("width", 0) or 0), 0) for column in columns]
-    total = sum(raw_widths)
-    if total <= 0:
-        return [table_width / max(len(columns), 1)] * len(columns)
-    return [table_width * raw / total for raw in raw_widths]
-
-
-def _table_cell_value(
-    column: dict[str, Any],
-    row: dict[str, Any],
-    data_path: str,
-    context: RenderContext,
-) -> str:
-    binding = str(column.get("binding", "") or column.get("field", "") or column.get("id", ""))
-    value = get_row_value(row, binding, data_path)
-    if value in ("", None):
-        value = get_value_by_path(context.data, binding)
-    return "" if value is None else str(value)
-
-
-def _table_spec(obj: RenderObject) -> dict[str, Any]:
-    properties = obj.properties or {}
-    columns = properties.get("columns")
-    if not isinstance(columns, list) or not columns:
-        columns = [
-            {
-                "id": "column_1",
-                "label": "Column 1",
-                "binding": "column_1",
-                "width": 120,
-                "align": "left",
-            },
-            {
-                "id": "column_2",
-                "label": "Column 2",
-                "binding": "column_2",
-                "width": 120,
-                "align": "left",
-            },
-            {
-                "id": "column_3",
-                "label": "Column 3",
-                "binding": "column_3",
-                "width": 120,
-                "align": "left",
-            },
-        ]
-    header = _normalize_table_style_mapping(_dict_value(properties.get("headerStyle")))
-    header.update(_normalize_table_style_mapping(_dict_value(properties.get("header_style"))))
-    header.update(_dict_value(properties.get("header")))
-    row = _normalize_table_style_mapping(_dict_value(properties.get("bodyStyle")))
-    row.update(_normalize_table_style_mapping(_dict_value(properties.get("body_style"))))
-    row.update(_dict_value(properties.get("row")))
-    border = _dict_value(properties.get("border"))
-    grid = _normalize_grid(_dict_value(properties.get("grid")))
-    section = _normalize_table_style_mapping(_dict_value(properties.get("sectionStyle")))
-    section.update(_normalize_table_style_mapping(_dict_value(properties.get("section_style"))))
-    return {
-        "data_path": str(
-            properties.get("data_path")
-            or properties.get("dataSource")
-            or properties.get("data_source")
-            or properties.get("binding")
-            or ""
-        ),
-        "columns": [_normalize_table_column(column, index) for index, column in enumerate(columns)],
-        "header": {
-            "visible": True,
-            "height": 24,
-            "background_color": "#e5e7eb",
-            "color": "#111827",
-            "font_size": 10,
-            "bold": True,
-            **header,
-            **_optional_bool("visible", properties.get("showHeader")),
-            **_optional_number("height", properties.get("headerHeight")),
-        },
-        "row": {
-            "height": 22,
-            "background_color": "#ffffff",
-            "alternate_background_color": "#f9fafb",
-            "color": "#111827",
-            "font_size": 10,
-            **row,
-            **_optional_number("height", properties.get("rowHeight")),
-        },
-        "border": {
-            "show": True,
-            "width": 1,
-            "color": "#d1d5db",
-            **border,
-        },
-        "grid": {
-            "show_horizontal": False,
-            "show_vertical": False,
-            "width": 1,
-            "color": "#d1d5db",
-            **grid,
-        },
-        "section": {
-            "background_color": "#ffffff",
-            "color": "#111827",
-            "font_size": 10,
-            "bold": True,
-            "align": "left",
-            **section,
-        },
-        "conditional_formatting": _table_condition_rules(properties),
-        "auto_height": bool(properties.get("autoHeight", properties.get("auto_height", True))),
-        "empty_message": str(properties.get("empty_message", "")),
-    }
-
-
-def _normalize_table_column(column: Any, index: int) -> dict[str, Any]:
-    mapping = _dict_value(column)
-    style = _normalize_table_style_mapping(mapping)
-    binding = str(
-        mapping.get("binding") or mapping.get("field") or mapping.get("id") or f"column_{index + 1}"
-    )
-    label = (
-        mapping.get("label")
-        or mapping.get("title")
-        or binding.replace("_", " ").title()
-        or f"Column {index + 1}"
-    )
-    normalized = {
-        "id": str(mapping.get("id") or binding or f"column_{index + 1}"),
-        "label": str(label),
-        "title": str(label),
-        "field": binding,
-        "binding": binding,
-        "width": float(mapping.get("width", 120) or 120),
-        "align": str(mapping.get("align", "left") or "left"),
-        "bold": style.get("bold", _font_weight_is_bold(mapping.get("fontWeight"))),
-        "wrap": bool(mapping.get("wrap", False)),
-    }
-    if style.get("font_size", mapping.get("font_size", mapping.get("fontSize"))) not in (None, ""):
-        normalized["font_size"] = style.get(
-            "font_size",
-            mapping.get("font_size", mapping.get("fontSize")),
-        )
-    if style.get("color", mapping.get("color")):
-        normalized["color"] = style.get("color", mapping.get("color"))
-    return normalized
-
-
-def _dict_value(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, dict) else {}
-
-
-def _is_section_table_row(row: dict[str, Any]) -> bool:
-    return str(row.get("row_type") or row.get("type") or "").strip().lower() == "section"
-
-
-def _table_resolved_cell_style(
-    column: dict[str, Any],
-    row: dict[str, Any],
-    spec: dict[str, Any],
-    context: RenderContext,
-) -> dict[str, Any]:
-    style = {
-        "color": spec["row"].get("color", "#111827"),
-        "background_color": spec["row"].get("background_color", "#ffffff"),
-        "font_size": spec["row"].get("font_size", 10),
-        "bold": spec["row"].get("bold", False),
-        "align": column.get("align", spec["row"].get("align", "left")),
-        "wrap": column.get("wrap", False),
-    }
-    for key in ("color", "background_color", "font_size", "bold", "align", "wrap"):
-        if key in column:
-            style[key] = column[key]
-    style.update(_table_conditional_style(row, column, spec, context))
-    return style
-
-
-def _table_conditional_style(
-    row: dict[str, Any],
-    column: dict[str, Any],
-    spec: dict[str, Any],
-    context: RenderContext,
-) -> dict[str, Any]:
-    resolved: dict[str, Any] = {}
-    rules = spec.get("conditional_formatting")
-    if not isinstance(rules, list):
-        return resolved
-    data = {**dict(context.data), **row, "row": row, "column": column}
-    for rule in rules:
-        if not isinstance(rule, dict):
-            continue
-        column_id = str(rule.get("column") or rule.get("column_id") or "").strip()
-        if column_id and column_id not in {str(column.get("id")), str(column.get("binding"))}:
-            continue
-        condition = str(rule.get("when") or rule.get("condition") or "").strip()
-        if not condition:
-            continue
-        if evaluate_condition(
-            condition,
-            data,
-            resolver=lambda identifier: get_value_by_path(data, identifier),
-        ):
-            style = rule.get("style")
-            if isinstance(style, dict):
-                resolved.update(_normalize_table_style_mapping(style))
-    return resolved
-
-
-def _normalize_table_style_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
-    resolved = dict(mapping)
-    aliases = {
-        "fontSize": "font_size",
-        "fontWeight": "font_weight",
-        "backgroundColor": "background_color",
-        "textColor": "color",
-    }
-    for source, target in aliases.items():
-        if source in resolved and target not in resolved:
-            resolved[target] = resolved[source]
-    if "font_weight" in resolved and "bold" not in resolved:
-        resolved["bold"] = _font_weight_is_bold(resolved["font_weight"])
-    if "font_size" in resolved:
-        resolved["font_size"] = float(resolved.get("font_size") or 10)
-    return resolved
-
-
-def _normalize_grid(mapping: dict[str, Any]) -> dict[str, Any]:
-    resolved = dict(mapping)
-    if "showHorizontal" in resolved:
-        resolved["show_horizontal"] = bool(resolved["showHorizontal"])
-    if "showVertical" in resolved:
-        resolved["show_vertical"] = bool(resolved["showVertical"])
-    return resolved
-
-
-def _table_condition_rules(properties: dict[str, Any]) -> list[dict[str, Any]]:
-    rules = properties.get("conditionalFormatting", properties.get("conditional_formatting", []))
-    return list(rules) if isinstance(rules, list) else []
-
-
-def _optional_bool(key: str, value: Any) -> dict[str, bool]:
-    return {key: bool(value)} if value is not None else {}
-
-
-def _optional_number(key: str, value: Any) -> dict[str, float]:
-    if value is None:
-        return {}
-    return {key: float(value or 0)}
-
-
-def _font_weight_is_bold(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value or "").strip().lower() in {"bold", "700", "800", "900", "true"}
 
 
 def _image_reader(source: str | ResolvedImageSource) -> Any | None:
@@ -987,7 +760,7 @@ def _draw_text(canvas: Any, obj: RenderObject, context: RenderContext, value: st
     x, y, width, height = object_pt(obj, context.page.unit)
     style = obj.style
     font_size = _font_size_pt(style.get("font_size", 12), context)
-    font_family = _font_name(
+    font_family = font_name(
         str(style.get("font_family", "Helvetica")),
         bold=bool(style.get("bold", False)),
         italic=bool(style.get("italic", False)),
@@ -1020,31 +793,55 @@ def _draw_text(canvas: Any, obj: RenderObject, context: RenderContext, value: st
         canvas.line(text_x, baseline - 1, text_x + text_width, baseline - 1)
 
 
-def _font_name(font_family: str, *, bold: bool, italic: bool) -> str:
-    base = font_family if font_family in {"Helvetica", "Times-Roman", "Courier"} else "Helvetica"
-    if base == "Times-Roman":
-        if bold and italic:
-            return "Times-BoldItalic"
-        if bold:
-            return "Times-Bold"
-        if italic:
-            return "Times-Italic"
-        return base
-    if base == "Courier":
-        if bold and italic:
-            return "Courier-BoldOblique"
-        if bold:
-            return "Courier-Bold"
-        if italic:
-            return "Courier-Oblique"
-        return base
-    if bold and italic:
-        return "Helvetica-BoldOblique"
-    if bold:
-        return "Helvetica-Bold"
-    if italic:
-        return "Helvetica-Oblique"
-    return base
+def _render_measured_object(canvas: Any, obj: RenderObject, context: RenderContext) -> None:
+    x, y, width, height = object_pt(obj, context.page.unit)
+    layout = measure_object_text(obj, context, resolve_layout_value(obj, context))
+    assert_text_height(obj.id, layout, height)
+    if _set_fill_color(canvas, obj.style.get("background_color", "transparent")):
+        canvas.rect(x, _pdf_y(context, y + height), width, height, stroke=0, fill=1)
+    _draw_measured_text(canvas, context, x, y, width, height, layout, obj.style)
+
+
+def _draw_measured_text(
+    canvas: Any,
+    context: RenderContext,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    layout: TextLayout,
+    style: dict[str, Any],
+) -> None:
+    canvas.saveState()
+    if layout.clip:
+        path = canvas.beginPath()
+        path.rect(x, _pdf_y(context, y + height), width, height)
+        canvas.clipPath(path, stroke=0, fill=0)
+    color = style.get("color", "#000000")
+    canvas.setFont(layout.font, layout.font_size)
+    _set_fill_color(canvas, color)
+    align = style.get("align", "left")
+    vertical = style.get("vertical_align", "top")
+    extra_height = max(0, height - layout.height)
+    top = y + layout.padding
+    if vertical == "middle":
+        top += extra_height / 2
+    elif vertical == "bottom":
+        top += extra_height
+    for index, line in enumerate(layout.lines):
+        left = x + layout.padding
+        extra_width = max(width - layout.padding * 2 - line.width, 0)
+        if align == "center":
+            left += extra_width / 2
+        elif align == "right":
+            left += extra_width
+        baseline = _pdf_y(context, top + layout.ascent + index * layout.leading)
+        canvas.drawString(left, baseline, line.text)
+        if style.get("underline", False) and line.text:
+            canvas.setLineWidth(max(layout.font_size / 16, 0.5))
+            _set_stroke_color(canvas, color)
+            canvas.line(left, baseline - 1, left + line.width, baseline - 1)
+    canvas.restoreState()
 
 
 def _pdf_y(context: RenderContext, top_y: float) -> float:
@@ -1078,13 +875,6 @@ def _is_transparent(color: Any) -> bool:
     if color is None:
         return True
     return str(color).strip().lower() in {"", "none", "transparent"}
-
-
-def _font_size_pt(value: Any, context: RenderContext) -> float:
-    size = float(value or 12)
-    if context.page.unit == "px":
-        return convert_unit(size, "px", "pt")
-    return size
 
 
 def _style_length_pt(value: Any, context: RenderContext) -> float:

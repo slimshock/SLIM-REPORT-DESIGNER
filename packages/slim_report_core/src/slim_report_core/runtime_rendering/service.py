@@ -7,16 +7,18 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from time import monotonic
 
-from ..data_sources import DatasetField
+from ..data_sources import DatasetField, ReportDataset
 from ..dataset_execution import (
     DatasetExecutionCancellationToken,
     DatasetExecutionCancelledError,
     DatasetExecutionOptions,
     DatasetExecutionTimeoutError,
     DatasetResultLimitError,
+    DatasetRow,
 )
 from ..models import Object
 from ..rendering.context import (
+    RenderBand,
     RenderContext,
     RenderObject,
     context_with_page_numbers,
@@ -25,7 +27,14 @@ from ..rendering.context import (
     object_px,
 )
 from ..rendering.html_renderer import render_html_band, render_html_object
-from ..rendering.pagination import get_pagination_settings
+from ..rendering.pagination import (
+    RenderPagePlan,
+    get_pagination_settings,
+    layout_fixed_bands,
+    measure_block,
+)
+from ..rendering.text_flow import TextBudget, assert_object_bounds
+from ..rendering.text_layout import FIT_TOLERANCE, text_error, uses_text_layout
 from ..report import Report
 from .binding import RuntimeBindingResolver, RuntimeValueFormatter
 from .context import resolve_runtime_dataset, validate_runtime_bindings
@@ -114,6 +123,9 @@ class RuntimeReportRenderService:
             asset_resolver=asset_resolver,
         )
         layout = self._layout(report, context, dataset.id)
+        settings = get_pagination_settings(context)
+        budget = TextBudget()
+        next_row_y = layout.content_top_px
         self._check_deadline(started, timeout, token)
         logger.info(
             "Live report preview started for dataset %s: rows=%d, timeout=%d.",
@@ -137,7 +149,40 @@ class RuntimeReportRenderService:
             with stream:
                 for row in stream:
                     self._check_deadline(started, timeout, token)
+                    row_context = self._row_context(context, row.values)
+                    detail_objects = []
+                    for domain, obj in layout.detail_objects:
+                        object_count = self._claim_object(object_count)
+                        resolved = self._resolve_detail_object(domain, obj, row, dataset)
+                        detail_objects.append(resolved)
                     page_index = row_count // layout.rows_per_page
+                    local_index = row_count % layout.rows_per_page
+                    row_height = layout.row_height_px
+                    row_y = layout.content_top_px + local_index * row_height
+                    if layout.measured:
+                        block = measure_block(
+                            layout.detail_render_band, detail_objects, row_context, row_height,
+                            budget, f"__row_{row_count}",
+                        )
+                        detail_objects = block.objects
+                        row_height = block.height
+                        page_index = len(pages) - 1
+                        row_y = next_row_y
+                        available = layout.content_bottom_px - layout.content_top_px
+                        if row_height > available + FIT_TOLERANCE:
+                            raise text_error(
+                                f"detail row {row_count + 1}",
+                                "row is taller than the available page body",
+                            )
+                        if row_y + row_height > layout.content_bottom_px + FIT_TOLERANCE:
+                            if not settings["enabled"]:
+                                raise text_error(
+                                    f"detail row {row_count + 1}",
+                                    "content exceeds the page body with pagination disabled",
+                                )
+                            page_index += 1
+                            row_y = layout.content_top_px
+                        next_row_y = row_y + row_height
                     if page_index >= self.policy.max_pages:
                         raise RuntimeReportLimitError(
                             f"Report preview exceeded the configured page limit of "
@@ -145,31 +190,21 @@ class RuntimeReportRenderService:
                         )
                     if page_index == len(pages):
                         pages.append(_PageBuffer([], []))
-                    local_index = row_count % layout.rows_per_page
-                    row_y = layout.content_top_px + (local_index * layout.row_height_px)
                     page = pages[page_index]
                     page.detail_bands.append(
                         self._detail_band_html(
-                            layout.detail_render_band,
-                            row_y,
-                            layout.row_height_px,
-                            row_count,
+                            layout.detail_render_band, row_y, row_height, row_count,
                         )
                     )
-                    row_context = self._row_context(context, row.values)
-                    for domain_object, render_object in layout.detail_objects:
-                        object_count = self._claim_object(object_count)
-                        rendered = self._render_detail_object(
-                            domain_object,
-                            render_object,
-                            row,
-                            dataset,
-                            row_context,
-                            row_y,
-                            layout.detail_origin_px,
-                            row_count,
-                        )
-                        page.detail_objects.append(rendered)
+                    offset = (row_y - layout.detail_origin_px) / layout.unit_factor
+                    for obj in detail_objects:
+                        placed = replace(obj, id=f"{obj.id}__row_{row_count}", y=obj.y + offset)
+                        if layout.measured and placed.visible:
+                            assert_object_bounds(
+                                placed, context, row_y, row_y + row_height,
+                                check_width=uses_text_layout(placed),
+                            )
+                        page.detail_objects.append(render_html_object(placed, row_context))
                     row_count += 1
                 execution_summary = stream.summary()
         except DatasetExecutionCancelledError as exc:
@@ -184,11 +219,10 @@ class RuntimeReportRenderService:
         self._check_deadline(started, timeout, token)
         page_count = len(pages)
         rendered_pages: list[str] = []
-        settings = get_pagination_settings(context)
         for page_index, page_buffer in enumerate(pages):
             bands_html = self._static_bands_html(context, page_index, settings)
             static_html, static_count = self._static_objects_html(
-                context, page_index, page_count, settings
+                context, page_index, page_count, settings, budget
             )
             for _ in range(static_count):
                 object_count = self._claim_object(object_count)
@@ -282,14 +316,19 @@ class RuntimeReportRenderService:
         if row_height <= 0:
             raise RuntimeBandConfigurationError("The Detail band height must be positive.")
         margin = report.page.margin
-        content_top = max(origin_px, convert_unit(float(margin.top), context.page.unit, "px"))
+        measured = any(uses_text_layout(item) for _, item in detail_objects)
+        use_margins = not measured or get_pagination_settings(context)["respect_margins"]
+        content_top = origin_px
+        if use_margins:
+            content_top = max(origin_px, convert_unit(margin.top, context.page.unit, "px"))
         footer = next((band for band in context.bands if band.id == "page_footer"), None)
         content_bottom = footer.y if footer is not None else context.page.height_px
-        content_bottom = min(
-            content_bottom,
-            context.page.height_px
-            - convert_unit(float(margin.bottom), context.page.unit, "px"),
-        )
+        content_bottom = min(content_bottom, context.page.height_px)
+        if use_margins:
+            content_bottom = min(
+                content_bottom, context.page.height_px
+                - convert_unit(margin.bottom, context.page.unit, "px"),
+            )
         printable = content_bottom - content_top
         if row_height > printable or printable <= 0:
             raise RuntimeBandConfigurationError(
@@ -300,22 +339,20 @@ class RuntimeReportRenderService:
             detail_render_band=render_detail,
             detail_origin_px=origin_px,
             content_top_px=content_top,
+            content_bottom_px=content_bottom,
+            measured=measured,
             row_height_px=row_height,
             rows_per_page=max(1, int(printable // row_height)),
             unit_factor=factor,
         )
 
-    def _render_detail_object(
+    def _resolve_detail_object(
         self,
         domain_object: Object,
         render_object: RenderObject,
-        row: object,
-        dataset: object,
-        context: RenderContext,
-        row_y_px: float,
-        origin_px: float,
-        row_index: int,
-    ) -> str:
+        row: DatasetRow,
+        dataset: ReportDataset,
+    ) -> RenderObject:
         resolved = render_object
         binding = domain_object.dataset_binding
         if binding is not None:
@@ -326,16 +363,11 @@ class RuntimeReportRenderService:
             text = self.value_formatter.format_value(
                 value, field=field, report_object=domain_object
             )
-            resolved = replace(resolved, text=text, binding="", formula="", formula_mode=False)
-        x_px, y_px, width_px, height_px = object_px(resolved, context.page.unit)
-        del x_px, width_px, height_px
-        flowed_y_px = row_y_px + (y_px - origin_px)
-        resolved = replace(
-            resolved,
-            id=f"{resolved.id}__row_{row_index}",
-            y=flowed_y_px / convert_unit(1.0, context.page.unit, "px"),
-        )
-        return render_html_object(resolved, context)
+            resolved = replace(
+                resolved, text=text, binding="", formula="", formula_mode=False,
+                resolved_text=text,
+            )
+        return resolved
 
     @staticmethod
     def _row_context(context: RenderContext, values: Mapping[str, object]) -> RenderContext:
@@ -352,7 +384,7 @@ class RuntimeReportRenderService:
 
     @staticmethod
     def _detail_band_html(
-        band: object, y: float, row_height: float, row_index: int
+        band: RenderBand, y: float, row_height: float, row_index: int
     ) -> str:
         return render_html_band(
             replace(band, id=f"{band.id}__row_{row_index}", y=y, height=row_height)
@@ -381,9 +413,9 @@ class RuntimeReportRenderService:
         page_index: int,
         total_pages: int,
         settings: Mapping[str, bool],
+        budget: TextBudget,
     ) -> tuple[str, int]:
-        rendered = []
-        count = 0
+        objects = []
         page_context = context_with_page_numbers(context, page_index + 1, total_pages)
         for item in context.objects:
             if item.band == "detail":
@@ -394,9 +426,13 @@ class RuntimeReportRenderService:
                 continue
             if item.band not in {"page_header", "page_footer"} and page_index:
                 continue
-            rendered.append(render_html_object(item, page_context))
-            count += 1
-        return "".join(rendered), count
+            objects.append((item, context))
+        plan = layout_fixed_bands(
+            RenderPagePlan(page_index, [], objects), context, total_pages, budget
+        )
+        html = "".join(render_html_object(obj, page_context) for obj, _ in plan.objects)
+        return html, len(objects)
+
 
     def _claim_object(self, current: int) -> int:
         if current >= self.policy.max_rendered_objects:
@@ -441,9 +477,11 @@ class RuntimeReportRenderService:
 @dataclass(frozen=True)
 class _Layout:
     detail_objects: list[tuple[Object, RenderObject]]
-    detail_render_band: object
+    detail_render_band: RenderBand
     detail_origin_px: float
     content_top_px: float
+    content_bottom_px: float
+    measured: bool
     row_height_px: float
     rows_per_page: int
     unit_factor: float

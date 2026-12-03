@@ -7,12 +7,16 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..exceptions import ReportValidationError
 from ..formula import evaluate_condition, evaluate_formula_result
 from ..models import Band, Object, Page
 from ..report import Report
+
+if TYPE_CHECKING:
+    from .table_text import TableTextPage
+
 
 CSS_DPI = 96.0
 POINTS_PER_INCH = 72.0
@@ -138,6 +142,8 @@ class RenderObject:
     z_index: int = 0
     visible: bool = True
     properties: dict[str, Any] = field(default_factory=dict)
+    table_text: TableTextPage | None = None
+    resolved_text: str | None = None
 
 
 @dataclass(frozen=True)

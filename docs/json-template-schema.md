@@ -40,6 +40,11 @@ missing or empty, those nested objects are flattened internally and assigned to
 the owning band ID. If top-level `objects` is non-empty, it remains authoritative
 and nested band objects are not duplicated.
 
+Text and field objects can opt into measured wrapping and vertical growth with optional
+`properties.word_wrap`, `properties.can_grow`, `properties.text_padding` and
+`properties.text_overflow`, with spacing in `style.line_height`. See
+[Text wrapping, vertical growth and pagination](text-layout.md) for defaults and compatibility.
+
 ## Page
 
 Page settings describe the canvas and exported page:
